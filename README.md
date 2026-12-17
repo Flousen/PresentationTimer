@@ -47,7 +47,7 @@ python3 timerbar.py --duration-seconds 600 --server-url http://<host>:5000
 
 Open `http://<host>:5000/` on any device on the network to get a mobile-friendly control page with **START / PAUSE** and **RESET** buttons.
 
-> **Security note:** The server has no built-in TLS or authentication. For anything beyond a trusted local network, place a reverse proxy (e.g. nginx) in front of it to handle HTTPS and access control.
+> **Security note:** The server has no built-in TLS or authentication. For anything beyond a trusted local network, run it behind nginx to handle HTTPS and access control (see [Running behind nginx](#running-behind-nginx-https--basic-auth)).
 
 ---
 
@@ -71,53 +71,70 @@ Open `http://<host>:5000/` on any device on the network to get a mobile-friendly
 
 ---
 
-## Running behind a reverse proxy (HTTPS + basic auth)
+## Running behind nginx (HTTPS + basic auth)
 
-For use outside a trusted local network, use [Caddy](https://caddyserver.com/) as a lightweight reverse proxy. It obtains and renews TLS certificates automatically and needs only a single config file.
+For use outside a trusted local network, run the Flask server bound to localhost and put [nginx](https://nginx.org/) in front of it to handle TLS and password protection.
 
-### 1 — Install Caddy
-
-```bash
-sudo apt install caddy
-```
-
-### 2 — Hash a password
+### 1 — Install nginx, certbot and the htpasswd tool
 
 ```bash
-caddy hash-password
+sudo apt install nginx certbot python3-certbot-nginx apache2-utils
 ```
 
-Copy the printed `$2a$...` hash for use in the next step.
+### 2 — Create a password file
 
-### 3 — Caddyfile
+```bash
+sudo htpasswd -c /etc/nginx/.htpasswd-timer <username>
+```
 
-Create or edit `/etc/caddy/Caddyfile`:
+(Omit `-c` when adding further users to an existing file.)
 
-```caddy
-timer.example.com {
-    basicauth {
-        <username> <bcrypt-hash>
+### 3 — nginx site config
+
+Create `/etc/nginx/sites-available/timer`:
+
+```nginx
+server {
+    listen 80;
+    server_name timer.example.com;
+
+    location / {
+        auth_basic           "Timer Remote";
+        auth_basic_user_file /etc/nginx/.htpasswd-timer;
+
+        proxy_pass         http://127.0.0.1:5000;
+        proxy_set_header   Host              $host;
+        proxy_set_header   X-Real-IP         $remote_addr;
+        proxy_set_header   X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header   X-Forwarded-Proto $scheme;
     }
-    reverse_proxy 127.0.0.1:5000
 }
 ```
 
-Reload Caddy:
+Enable the site and reload nginx:
 
 ```bash
-sudo systemctl reload caddy
+sudo ln -s /etc/nginx/sites-available/timer /etc/nginx/sites-enabled/
+sudo nginx -t
+sudo systemctl reload nginx
 ```
 
-Caddy automatically obtains a Let's Encrypt certificate for `timer.example.com` and redirects HTTP to HTTPS.
+### 4 — Obtain a TLS certificate
 
-### 4 — Start the timer pointing at the public URL
+```bash
+sudo certbot --nginx -d timer.example.com
+```
+
+Certbot obtains a Let's Encrypt certificate, adds the `listen 443 ssl` block to the site config, sets up the HTTP → HTTPS redirect and installs a renewal timer.
+
+### 5 — Start the server and the timer
 
 ```bash
 python3 server.py --host 127.0.0.1 --port 5000   # bind only to localhost
-python3 timerbar.py --duration-seconds 600 --server-url https://timer.example.com
+python3 timerbar.py --duration-seconds 600 --server-url https://<username>:<password>@timer.example.com
 ```
 
-The mobile control page is then available at `https://timer.example.com/` (password-protected).
+The timer polls `/status` through nginx as well, so it needs the basic-auth credentials; `requests` picks them up from the URL. The mobile control page is available at `https://timer.example.com/` (password-protected).
 
 ---
 
